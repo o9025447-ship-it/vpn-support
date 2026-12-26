@@ -17,23 +17,85 @@ const back=keyboard([menu])
 const topics={vpn:'🌐 Подключение',pay:'💳 Оплата',setup:'⚙️ Настройка',other:'💬 Другой вопрос'}
 const controls=(key,staff)=>keyboard(
   [button(staff?'✍️ Ответить':'✍️ Дополнить','write:'+key),button('🔒 Закрыть','close:'+key)],
+  ...(staff?[[button('🚫 Заблокировать','ban:'+key)]]:[]),
   staff?[list,menu]:[menu])
 const status=t=>t.answered?'🟢 Есть ответ':'🟡 Ждёт ответа'
 
-export async function handle(m, admins, tickets, send, now = Date.now(), action='') {
+const blacklist=button('🚫 Заблокированные','blocked:0')
+const hours=button('🕒 График работы','hours')
+const who=({username,id})=>(username?'@'+username:'Без username')+' · ID '+id
+const privacy='Операторы видят ваш @username, Telegram ID и текст обращения.'
+const days=['Пн','Вт','Ср','Чт','Пт','Сб','Вс']
+const groups={all:[0,1,2,3,4,5,6],week:[0,1,2,3,4],end:[5,6]}
+const names={all:'Все дни',week:'Будни',end:'Выходные'}
+const label=i=>names[i]||days[i]
+const minutes=s=>Number(s.slice(0,2))*60+Number(s.slice(3))
+const shiftText=v=>v==='off'?'выходной':v==='00:00-24:00'?'круглосуточно':v?.replace('-','–')||'не задано'
+export function workHours(now,week){
+  if(!week.some(Boolean)) return 'Заявки принимаются 24/7. Часы ответов пока не указаны.'
+  const date=new Date(now+3*3600000)
+  const today=(date.getUTCDay()+6)%7, time=date.getUTCHours()*60+date.getUTCMinutes()
+  if(days.every((_,i)=>week[i]==='00:00-24:00')) return '🟢 Круглосуточно, без выходных'
+  for(let n=0;n<=7;n++){
+    const i=(today+n)%7, shift=week[i]
+    if(!shift||shift==='off') continue
+    const [start,end]=shift.split('-')
+    if(n===0 && time>=minutes(end)) continue
+    if(n===0 && time>=minutes(start)) return '🟢 Рабочее время до '+end+' МСК'
+    return '🌙 Ближайшая смена — '+(n===0?'сегодня':n===1?'завтра':days[i])+', '+start+' МСК'
+  }
+  return '🌙 Ближайшая смена не указана'
+}
+async function schedulePanel({staff,week,now,say,action,t,reply}){
+  const show=()=>{
+    const rows=staff?[
+      [button('✏️ Все дни','edit:all'),button('24/7','set:all:full')],
+      [button('Пн–Пт','edit:week'),button('Сб–Вс','edit:end')],
+      ...[days.slice(0,4),days.slice(4)].map(row=>row.map(d=>button(d,'edit:'+days.indexOf(d))))
+    ]:[]
+    const lines=days.map((d,i)=>d+'  ·  '+shiftText(week[i])).join('\n')
+    return say('🕒 График работы · Москва (UTC+3)\n\n'+workHours(now,week)+'\n\n'+lines+'\n\nТикеты принимаются круглосуточно.'+(staff?' Выберите дни для изменения.':''),keyboard(...rows,[menu]))
+  }
+  if(!staff||action==='hours'||t==='/hours') return show()
+  const match=/^🕒 Настройка (all|week|end|[0-6])\n/.exec(reply)
+  const [cmd,key,val]=action?action.split(':'):['input',match?.[1]]
+  if(!/^(all|week|end|[0-6])$/.test(key)) return show()
+  const target=groups[key]||[Number(key)]
+  if(cmd==='edit') return say('🕒 '+label(key),keyboard(
+    [button('✏️ Указать часы','time:'+key)],
+    [button('Выходной','set:'+key+':off'),button('24 часа','set:'+key+':full')],[hours]))
+  const ask=()=>say('🕒 Настройка '+key+'\n'+label(key)+' · Ответьте временем по Москве, например 09:00-18:00. Конец смены должен быть позже начала. Для полуночи укажите 24:00.',{force_reply:true,input_field_placeholder:'09:00-18:00'})
+  if(cmd==='time') return ask()
+  let value
+  if(cmd==='set'&&['off','full'].includes(val)) value=val==='off'?'off':'00:00-24:00'
+  else if(cmd==='input'&&match){
+    value=t?.replace(/\s/g,'').replace(/[–—]/,'-')
+    if(!/^([01]\d|2[0-3]):[0-5]\d-(([01]\d|2[0-3]):[0-5]\d|24:00)$/.test(value)||minutes(value.slice(0,5))>=minutes(value.slice(6))) return ask()
+  } else return show()
+  for(const i of target) week[i]=value
+  return show()
+}
+
+export async function handle(m, admins, tickets, send, now = Date.now(), action='', blocked={}, week=[]) {
   if (m?.chat?.type !== 'private' || m.from?.id !== m.chat.id) return
   const id=m.chat.id, staff=admins.includes(id)
   const say=(text,markup=back)=>send(id,text,markup)
   const t=m.text?.trim()
+  if(!staff && Object.hasOwn(blocked,id)) return send(id,'🚫 Обращения в поддержку заблокированы. Это не влияет на подписку VPN.')
+  const schedule=workHours(now,week)
   const keys=Object.keys(tickets).filter(k=>now-tickets[k].time<day)
     .sort((a,b)=>tickets[b].time-tickets[a].time)
   const old=keys.find(k=>tickets[k].id===id)
   const open=button('🎫 Открыть тикет','open')
   const mine=button('📨 Мой тикет','view:'+old)
   const home=()=>staff
-    ? say('🛡 VODKA VPN  ·  Панель оператора\n\nВы оператор. Активных тикетов: '+keys.length+'\nОткройте очередь или ответьте на сообщение клиента.',keyboard([list]))
-    : say('🧊 VODKA VPN  ·  Поддержка\n\n'+(old?'Ваш тикет #'+old+'\n'+status(tickets[old]):'Чем помочь? Выберите тему и опишите проблему.')+'\n\n🔐 Операторы видят номер тикета и текст. Telegram и сервер знают ваш ID. Не отправляйте пароли, ключи VPN и личные данные.',keyboard([old?mine:open],[button('💡 Как это работает?','help')]))
+    ? say('🛡 VODKA VPN  ·  Панель оператора\n\nВы оператор. Активных тикетов: '+keys.length+'\nОткройте очередь или ответьте на сообщение клиента.',keyboard([list],[blacklist],[hours]))
+    : say('🧊 VODKA VPN  ·  Поддержка\n\n'+(old?'Ваш тикет #'+old+'\n'+status(tickets[old]):'Чем помочь? Выберите тему и опишите проблему.')+'\n\n🕒 '+schedule+'\n\n🔐 '+privacy+' Не отправляйте пароли, ключи VPN и личные данные.',keyboard([old?mine:open],[hours],[button('💡 Как это работает?','help')]))
   if(t==='/start'||t==='/menu'||action==='home') return home()
+  const source=m.reply_to_message
+  const promptText=source?.from?.is_bot?source.text||'':''
+  if(t==='/hours'||action==='hours'||(staff&&(/^(edit|time|set):/.test(action)||(!action&&promptText.startsWith('🕒 Настройка ')))))
+    return schedulePanel({staff,week,now,say,action,t,reply:promptText})
   if(t==='/id') return say('Ваш ID: '+id)
   async function notify(text,markup=keyboard([list])) {
     const results=await Promise.allSettled(admins.filter(a=>a!==id).map(async a=>send(a,text,markup)))
@@ -50,16 +112,31 @@ export async function handle(m, admins, tickets, send, now = Date.now(), action=
   const expired=()=>say('⌛ Тикет закрыт или недоступен.',keyboard([staff?list:menu]))
   if(action){
     const [cmd,key]=action.split(':')
+    if(staff && cmd==='blocked' && /^\d+$/.test(key)){
+      const ids=Object.keys(blocked), i=Number(key)
+      const rows=ids.slice(i,i+8).map(uid=>[button('🔓 '+who(blocked[uid]),'release:'+blocked[uid].ref)])
+      const nav=[]
+      if(i) nav.push(button('← Назад','blocked:'+Math.max(i-8,0)))
+      if(i+8<ids.length) nav.push(button('Далее →','blocked:'+(i+8)))
+      return say('🚫 Заблокированные · '+ids.length+(ids.length?'\n\nВыберите пользователя для разблокировки.':''),keyboard(...rows,...(nav.length?[nav]:[]),[blacklist,menu]))
+    }
+    if(staff && ['release','unban'].includes(cmd)){
+      const entry=Object.values(blocked).find(v=>v.ref===key)
+      if(!entry) return say('Блокировка уже снята.',keyboard([blacklist]))
+      if(cmd==='release') return say('Разблокировать '+who(entry)+'?',keyboard([button('🔓 Да','unban:'+key),blacklist]))
+      delete blocked[entry.id]
+      return say('✅ Разблокирован · '+who(entry),keyboard([blacklist,menu]))
+    }
     if(cmd==='help') return say('💡 Как получить помощь\n\n1. Выберите тему.\n2. Напишите модель устройства и текст ошибки.\n3. Ответ придёт в этот чат.\n\nМожно открыть один тикет. Он закроется через 24 часа после вашего последнего сообщения.')
     if(!staff && cmd==='open' && !old)
-      return say('🎫 Новый тикет\n\nВыберите тему обращения.',keyboard(
+      return say('🎫 Новый тикет\n\nВыберите тему обращения. '+privacy,keyboard(
         [button(topics.vpn,'topic:vpn'),button(topics.pay,'topic:pay')],
         [button(topics.setup,'topic:setup'),button(topics.other,'topic:other')],[menu]))
     if(!staff && cmd==='topic' && !old && Object.hasOwn(topics,key))
-      return prompt(topics[key]+'\n\nОпишите проблему одним сообщением. После отправки откроется тикет.')
+      return prompt(topics[key]+'\n\nОпишите проблему одним сообщением. '+privacy)
     if(staff && cmd==='list' && /^\d+$/.test(key)){
       const i=Number(key)
-      const rows=keys.slice(i,i+8).map(k=>[button(status(tickets[k])+' · #'+k,'view:'+k)])
+      const rows=keys.slice(i,i+8).map(k=>[button(status(tickets[k])+' · '+(tickets[k].username?'@'+tickets[k].username:tickets[k].id)+' · #'+k,'view:'+k)])
       const nav=[]
       if(i>0) nav.push(button('← Назад','list:'+Math.max(0,i-8)))
       if(i+8<keys.length) nav.push(button('Далее →','list:'+(i+8)))
@@ -67,12 +144,21 @@ export async function handle(m, admins, tickets, send, now = Date.now(), action=
       return say('📋 Активные тикеты · '+keys.length+'\n\n'+(rows.length?'Выберите номер тикета.':'Очередь пуста.'),keyboard(...rows,[list,menu]))
     }
     if(!keys.includes(key)||(!staff && old!==key)) return expired()
+    if(staff && (cmd==='ban'||cmd==='banok')){
+      const ticket=tickets[key]
+      if(admins.includes(ticket.id)) return say('Нельзя блокировать операторов.')
+      if(cmd==='ban') return say('🚫 Заблокировать '+who(ticket)+'?\n\nТикет закроется. Клиент не сможет писать в поддержку до разблокировки.',keyboard([button('Заблокировать','banok:'+key),button('Отмена','view:'+key)]))
+      blocked[ticket.id]={id:ticket.id,username:ticket.username,ref:key}
+      delete tickets[key]
+      await notify('🚫 Заблокирован · '+who(ticket)+'\nТикет #'+key+' закрыт.',keyboard([blacklist]))
+      return say('🚫 Заблокирован · '+who(ticket),keyboard([button('🔓 Разблокировать','release:'+key)],[menu]))
+    }
     if(cmd==='write') return prompt('✍️ Тикет #'+key+'\n\nОтветьте на это сообщение.')
     if(cmd==='close') return say('Закрыть тикет #'+key+'?',keyboard([button('Да, закрыть','confirm:'+key),button('Отмена','view:'+key)]))
     if(cmd==='confirm') return close(key)
     if(cmd==='view'){
       const ticket=tickets[key]
-      return say('🎫 Тикет #'+key+'\n\n'+(topics[ticket.topic]||topics.other)+'\n'+status(ticket)+'\n⏱ До автозакрытия: '+Math.ceil((day-now+ticket.time)/3600000)+' ч.'+(staff?'\n\nНайдите переписку в чате по номеру #'+key+'.':''),controls(key,staff))
+      return say('🎫 Тикет #'+key+'\n\n'+(topics[ticket.topic]||topics.other)+'\n'+status(ticket)+'\n⏱ До автозакрытия: '+Math.ceil((day-now+ticket.time)/3600000)+' ч.'+(staff?'\n👤 '+who(ticket)+'\n\nНайдите переписку в чате по номеру #'+key+'.':''),controls(key,staff))
     }
     return home()
   }
@@ -95,10 +181,11 @@ export async function handle(m, admins, tickets, send, now = Date.now(), action=
   if(old && now-tickets[old].time<5000) return say('Подождите 5 секунд и повторите.',controls(old,false))
   const key=old||randomBytes(6).toString('hex')
   const topic=tickets[key]?.topic||Object.keys(topics).find(k=>reply.startsWith(topics[k]+'\n'))||'other'
-  if(!await notify('🎫 Тикет #'+key+'\n'+topics[topic]+'\n\n'+t,controls(key,true)))
+  const username=/^[A-Za-z0-9_]{1,32}$/.test(m.from.username||'')?m.from.username:null
+  if(!await notify('🎫 Тикет #'+key+'\n'+topics[topic]+'\n👤 '+who({username,id})+'\n\n'+t,controls(key,true)))
     return say('Нет доступных операторов. Попробуйте позже.')
-  tickets[key]={id,time:now,topic,answered:false}
-  await say('✅ '+(old?'Сообщение доставлено':'Тикет открыт')+' · #'+key+'\n\n'+topics[topic]+'\nОтвет придёт в этот чат.',controls(key,false))
+  tickets[key]={id,username,time:now,topic,answered:false}
+  await say('✅ '+(old?'Сообщение доставлено':'Тикет открыт')+' · #'+key+'\n\n'+topics[topic]+'\nОтвет придёт в этот чат.\n🕒 '+schedule,controls(key,false))
 }
 
 async function main() {
@@ -107,6 +194,9 @@ async function main() {
   if (!TOKEN) throw Error('Проверьте настройки')
   const file='state.json'
   const state=fs.existsSync(file)?JSON.parse(fs.readFileSync(file,'utf8')):{offset:0,tickets:{}}
+  state.week ??= []
+  state.blocked ??= {}
+  for(const id of admins) delete state.blocked[id]
   function save(){
     fs.writeFileSync(file+'.tmp',JSON.stringify(state),{mode:0o600})
     fs.renameSync(file+'.tmp',file)
@@ -132,7 +222,7 @@ async function main() {
         const msg=q?{chat:q.message?.chat,from:q.from}:u.message
         try{
           if(q) await api('answerCallbackQuery',{callback_query_id:q.id}).catch(()=>{})
-          await handle(msg,admins,state.tickets,send,Date.now(),q?.data)
+          await handle(msg,admins,state.tickets,send,Date.now(),q?.data,state.blocked,state.week)
         }catch(e){
           console.error('Ошибка доставки',e.status||0)
           if(msg?.chat?.type==='private') await send(msg.chat.id,'Не удалось подтвердить доставку. Повторите позже.').catch(()=>{})
