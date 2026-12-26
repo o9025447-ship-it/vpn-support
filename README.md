@@ -8,14 +8,9 @@
 
     ssh user@SERVER
 
-Если у сервера уже есть SSH-доступ к этому приватному репозиторию, выполните на сервере одну команду.
+После входа по SSH выполните одну команду. Авторизация в GitHub не требуется.
 
-    git clone git@github.com:o9025447-ship-it/vpn-support.git && cd vpn-support && sudo bash install.sh
-
-Если у сервера нет доступа к GitHub, откройте PowerShell в папке проекта на компьютере и выполните обе команды, заменив user@SERVER. Копируются только программа и установщик.
-
-    scp bot.mjs install.sh user@SERVER:~/
-    ssh -t user@SERVER "sudo bash ~/install.sh"
+    git clone https://github.com/o9025447-ship-it/vpn-support.git && cd vpn-support && sudo bash install.sh
 
 1. Введите токен в скрытом приглашении установщика. Не вставляйте его в команды или GitHub.
 2. Перейдите по выведенной ссылке, отправьте /start и нажмите Enter в терминале. Проверьте имя и введите свой числовой ID. Если видите несколько ID и сомневаетесь, повторите /start и проверьте последнюю запись. Чужой ID даст другому человеку доступ к обращениям.
