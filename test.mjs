@@ -1,4 +1,4 @@
-import {handle,parseAdmins} from './bot.mjs'
+import {handle,parseAdmins,databasePanel,parseDatabase} from './bot.mjs'
 import assert from 'node:assert/strict'
 const tickets={}, out=[]
 const run=(id,text,reply,type='private')=>handle({chat:{id,type},from:{id},text,reply_to_message:{from:{is_bot:true},text:reply}},[99],tickets,async(id,text)=>out.push({id,text}))
@@ -103,12 +103,59 @@ const prompt=recent().body
 await mod(99,'','19:00-10:00',prompt)
 assert.equal(shifts.length,0)
 await mod(99,'','10:00–19:00',prompt)
-assert.match(recent().body,/Рабочее время до 19:00/)
+assert.match(recent().body,/Сегодня работаем до 19:00/)
 await mod(88,'set:end:off')
 assert.deepEqual(shifts,[...Array(5).fill('10:00-19:00'),'off','off'])
 await mod(12,'hours',null,null,bans,Date.parse('2026-01-09T16:00:00Z'))
 assert.match(recent().body,/Пн, 10:00/)
 assert.equal(recent().markup.inline_keyboard.length,1)
 await mod(99,'set:all:full')
-assert.match(recent().body,/Круглосуточно/)
+assert.match(recent().body,/работает круглосуточно/)
 console.log('Moderation and schedule OK')
+assert.doesNotMatch(recent().body,/🟢|⚪|🕒|Пн  ·/)
+const dbState={offset:55,tickets:{},week:[],blocked:{}}
+const archive={tickets:{abcdef123456:{id:123,time:Date.now(),username:'client',topic:'vpn',answered:false}},blocked:{456:{id:456,username:null,ref:'112233445566'}},week:[null,'off','10:00-17:00']}
+let raw=JSON.stringify(archive),fail=false
+const uploads=[], responses=[]
+const db=databasePanel({state:dbState,admins:[99,88],
+  send:async(id,text,markup)=>responses.push({id,text,markup}),
+  upload:async(text,kind)=>{if(fail)throw Error(); uploads.push({text,kind})},
+  download:async()=>raw,commit:data=>Object.assign(dbState,data)})
+const call=(action,id=99,document)=>db({from:{id},chat:{id,type:'private'},document},action)
+const file={file_name:'state.json',file_id:'ok'}
+const prepare=async()=>{
+  await call('db:import')
+  await call('',99,file)
+  return responses.at(-1).markup.inline_keyboard[0][0].callback_data
+}
+assert.equal(await call('db:export',88),false)
+assert.equal(await call('db:export',123),false)
+assert.equal(uploads.length,0)
+await call('db:export')
+assert.deepEqual(JSON.parse(uploads[0].text),{tickets:{},week:[],blocked:{}})
+const stale=await prepare()
+dbState.week=['off']
+await call(stale)
+assert.match(responses.at(-1).text,/устарело/)
+fail=true
+await call(await prepare())
+assert.equal(Object.keys(dbState.tickets).length,0)
+fail=false
+const confirm=await prepare()
+await call(confirm)
+assert.equal(uploads.at(-1).kind,'before-restore')
+assert.deepEqual(JSON.parse(uploads.at(-1).text).week,['off'])
+assert.deepEqual(dbState,{offset:55,...archive})
+await call(confirm)
+assert.match(responses.at(-1).text,/устарело/)
+assert.throws(()=>parseDatabase(raw,[123]))
+assert.throws(()=>parseDatabase(raw.replace('10:00','25:00'),[99]))
+assert.throws(()=>parseDatabase('{"tickets":{"__proto__":{}}}',[99]))
+assert.deepEqual(parseDatabase('{"tickets":{},"offset":777}',[99]),{tickets:{},week:[],blocked:{}})
+assert.deepEqual(parseDatabase(raw,[99],Date.now()+86400001).tickets,{})
+raw='not json'
+await call('db:import')
+await call('',99,file)
+assert.match(responses.at(-1).text,/Не удалось проверить/)
+assert.deepEqual(dbState,{offset:55,...archive})
+console.log('Database export and restore OK')
