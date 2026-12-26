@@ -27,8 +27,8 @@ try {
  for(const {message:m} of data.result) if(m?.chat.type==='private' && m.text==='/start') console.log('ID:',m.chat.id,'@'+(m.from.username||'—'))
 } catch {console.error('Проверьте, не запущен ли другой экземпляр бота или webhook');process.exit(1)}
 JS
-read -rp 'Введите только свой числовой Telegram ID: ' admin
-[[ $admin =~ ^[1-9][0-9]{0,15}$ ]] || exit 1
+read -rp 'Введите Telegram ID операторов через запятую без пробелов: ' admin
+/usr/bin/node --input-type=module -e 'import {parseAdmins} from "./bot.mjs"; parseAdmins(process.argv[1])' -- "$admin"
 install -d -m 755 /opt/vpn-support
 install -m 644 bot.mjs /opt/vpn-support/bot.mjs
 printf 'TOKEN=%s\nADMIN_ID=%s\n' "$token" "$admin" > /etc/vpn-support.env
